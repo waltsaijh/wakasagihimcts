@@ -1,0 +1,11 @@
+[project]
+name = "game-client"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "jsonschema>=4.26.0",
+    "psutil>=7.2.2",
+    "textual>=8.2.8",
+    "textual-fspicker>=1.0.1",
+    "websockets>=17.4",
+]
