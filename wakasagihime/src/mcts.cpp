@@ -132,13 +132,3 @@ void MonteCarloTree::iterate() {
         node = node->parent;
     }
 }
-
-Move MonteCarloTree::bestMove() const {
-    Node *best = nullptr;
-    for (auto &child : root->children) {
-        if (best == nullptr || child->visits > best->visits) {
-            best = child.get();
-        }
-    }
-    return best->move;
-}
