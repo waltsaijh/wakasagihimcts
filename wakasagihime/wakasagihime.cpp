@@ -57,7 +57,7 @@ int main()
 
         MonteCarloTree tree;
         tree.init(pos);
-        for (int i = 0; i < ITERATIONS; i += 1) {
+        while (tree.root->visits < ITERATIONS) {
             tree.iterate();
         }
         /* output the move */

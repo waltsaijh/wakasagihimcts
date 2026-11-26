@@ -2,26 +2,29 @@
 
 #include <cmath>
 #include <limits>
+#include <algorithm>
 
 #include "../lib/helper.h"
 #include "../lib/movegen.h"
+#include "utils.h"
 
 // ---------------- Node ----------------
 
-void Node::addVisit(int moreVisits) {
-    visits += moreVisits;
+void Node::updateScoreParams() {
     sqrtLogVisits = std::sqrt(std::log(visits));
     sqrtVisits = std::sqrt(visits);
+    upperBoundVariance = (score / visits) * (1 - (score / visits));
 }
 
-double Node::nodeValue(double explorationParam) const {
+double Node::nodeValue() const {
     if (visits == 0)
         return std::numeric_limits<double>::infinity(); // Encourage exploration of unvisited
 
     double avgScore = score / visits;
-    double explorationTerm = explorationParam * parent->sqrtLogVisits / sqrtVisits;
+    double explorationTerm = parent->sqrtLogVisits / sqrtVisits;
+    double ucbTunedVariance = upperBoundVariance + VARIANCE_CORRECTION * explorationTerm;
 
-    return avgScore + explorationTerm;
+    return avgScore + EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
 }
 
 // ---------------- MonteCarloTree ----------------
@@ -30,21 +33,6 @@ void MonteCarloTree::init(const Position& pos) {
     root = std::make_unique<Node>();
     root->status = Status::Ongoing;
     rootPos = pos;
-}
-
-double MonteCarloTree::redScoreOf(Color winner) {
-    if (winner == Red) return 1.0;
-    if (winner == Mystery) return 0.5;
-    return 0.0;
-}
-
-Status MonteCarloTree::toStatus(Color winner) {
-    switch (winner) {
-        case Red:     return Status::RedWin;
-        case Black:   return Status::BlackWin;
-        case Mystery: return Status::Draw;
-        default:      return Status::Ongoing;
-    }
 }
 
 Node* MonteCarloTree::selectBestScoreChild(Node *node) {
@@ -78,51 +66,71 @@ void MonteCarloTree::expandChildren(Node *node, const Position& pos) {
 
 double MonteCarloTree::simulate(Node *node, Position& pos) {
     switch (node->status) {
-        case Status::RedWin:   return redScoreOf(Red);
-        case Status::BlackWin: return redScoreOf(Black);
-        case Status::Draw:     return redScoreOf(Mystery);
+        case Status::RedWin:   return getRedScore(Red);
+        case Status::BlackWin: return getRedScore(Black);
+        case Status::Draw:     return getRedScore(Mystery);
         default: break;
     }
     int result = pos.simulate(strategy_random);
     Color winner = (result > 0) ? pos.due_up() : (result < 0) ? ~pos.due_up() : Mystery;
-    return redScoreOf(winner);
+    return getRedScore(winner);
 }
 
-void MonteCarloTree::backPropagate(Node *node, double redScore, int visits) {
-    while (node != nullptr) {
-        node->addVisit(visits);
+void MonteCarloTree::updateScore(Node *node, double redScore, int moreVisits) {
+    node->visits += moreVisits;
+    node->score += (node->player == Red) ? redScore : moreVisits - redScore;
 
-        node->score += (node->player == Red) ? redScore : visits - redScore;
-        node = node->parent;
-    }
+    node->updateScoreParams();
 }
 
 void MonteCarloTree::iterate() {
     Position pos(rootPos);
     Node *node = root.get();
 
-    // 1. Selection: descend by UCB until reaching an unexpanded node
+    // 1. Selection
     while (node->expanded) {
         node = selectBestScoreChild(node);
         pos.do_move(node->move);
     }
+
     if (node->status == Status::Unknown) {
-        node->status = toStatus(pos.winner());
+        node->status = getStatus(pos.winner());
     }
 
-    // 2. Expansion: on the second visit (a new leaf gets one playout first)
-    if (node->status == Status::Ongoing && (node->visits > 0 || node == root.get())) {
+    // 2. Expansion
+    double totalRedScore = 0.0;
+    int totalMoreVisits = 0;
+    if (node->status == Status::Ongoing) {
         expandChildren(node, pos);
-        node = selectBestScoreChild(node);
-        pos.do_move(node->move);
-        node->status = toStatus(pos.winner());
+
+        // 3. Simulation
+        for (auto &child : node->children) {
+            pos.do_move(child->move);
+            child->status = getStatus(pos.winner());
+
+            double redScore = 0.0;
+            for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
+                redScore += simulate(child.get(), pos);
+            }
+            updateScore(child.get(), redScore, SIMULATIONS_PER_CHILD);
+
+            totalRedScore += redScore;
+            totalMoreVisits += SIMULATIONS_PER_CHILD;
+
+            pos.undo_move();
+        }
+    } else {
+        for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
+            totalRedScore += simulate(node, pos);
+        }
+        totalMoreVisits += SIMULATIONS_PER_CHILD;
     }
 
-    // 3. Simulation
-    double redScore = simulate(node, pos);
-
-    // 4. Backpropagation
-    backPropagate(node, redScore, 1);
+    // 4. Back-propagation
+    while (node != nullptr) {
+        updateScore(node, totalRedScore, totalMoreVisits);
+        node = node->parent;
+    }
 }
 
 Move MonteCarloTree::bestMove() const {

@@ -4,16 +4,18 @@
 #ifndef MCTS_H
 #define MCTS_H
 
-#include <cstdint>
 #include <memory>
 #include <vector>
 
 #include "../lib/chess.h"
 #include "../lib/types.h"
+#include "utils.h"
 
-constexpr double SQRT_2 = 1.41421356237309;
+constexpr double VARIANCE_CORRECTION = 1.41421356237309;
+constexpr double MAX_UCB_VARIANCE = 0.25;
+constexpr double EXPLORATION = 1;
 
-enum class Status : uint8_t { Unknown, Ongoing, RedWin, BlackWin, Draw };
+constexpr int SIMULATIONS_PER_CHILD = 10;
 
 struct Node {
     Node* parent = nullptr; // The parent node
@@ -30,11 +32,10 @@ struct Node {
 
     double sqrtLogVisits = 0.0;
     double sqrtVisits = 0.0;
+    double upperBoundVariance = 0.0;
 
-    void addVisit(int moreVisits);
-
-    // Calculate the UCB score for this node
-    double nodeValue(double explorationParam = SQRT_2) const;
+    void updateScoreParams();
+    double nodeValue() const;
 };
 
 class MonteCarloTree {
@@ -47,15 +48,11 @@ class MonteCarloTree {
 
     // The move to play: the most visited root child
     Move bestMove() const;
-
-    private:
-    static double redScoreOf(Color winner);
-    static Status toStatus(Color winner);
+    void updateScore(Node *node, double redScore, int moreVisits);
 
     Node* selectBestScoreChild(Node *node);
     void expandChildren(Node *node, const Position& pos);
     double simulate(Node *node, Position& pos);
-    void backPropagate(Node *node, double redScore, int visits);
 };
 
 #endif
