@@ -1,11 +1,9 @@
 #ifndef MCTS_H
 #define MCTS_H
 
-#include <memory>
-#include <vector>
-
 #include "../lib/chess.h"
 #include "../lib/types.h"
+#include "tree.h"
 #include "utils.h"
 
 // UCB tuned w/ variances
@@ -17,45 +15,35 @@ constexpr double EXPLORATION = 1;
 constexpr int MIN_PRUNING_VISITS = 50;
 constexpr double PRUNING_FACTOR = 2.5;
 
+// Expansion
 constexpr int SIMULATIONS_PER_CHILD = 10;
+constexpr int MIN_EXPANSION_VISITS = 30;
 
-struct Node {
-    Node* parent = nullptr; // The parent node
-    std::vector<std::unique_ptr<Node>> children; // The child nodes
+// Transition probability
+constexpr double SCORE_LOSS_TOLERANCE = 0.15;
+constexpr double Z_SCORE_THRESHOLD = 1.282;
 
-    Color player = NO_COLOR; // The player who made the move to reach this node
-    Move move; // The move that led to this node
-
-    double score = 0; // The total score of this node from simulations
-    int visits = 0; // The number of times this node has been visited
-
-    bool expanded = false; // Whether this node has been expanded (and generated children)
-    Status status = Status::Unknown; // The status of the game at this node
-
-
-
-    // Caches
-    double sqrtLogVisits = 0.0;
-    double sqrtVisits = 0.0;
-    double upperBoundVariance = 0.0;
-
-    void updateScoreParams();
-    double nodeValue() const;
-};
-
-class MonteCarloTree {
+class MonteCarloTreeSearcher {
     public:
-    std::unique_ptr<Node> root;
-    Position rootPos;
+    MCT tree;
 
+    // Create a new root for `pos` and expand it
     void init(const Position& pos);
     void iterate();
 
-    void updateScore(Node *node, double redScore, int moreVisits);
+    bool hasConverged(int maxIterations) const;
+    Move bestMove() const;
 
-    Node* selectBestScoreChild(Node *node);
-    void expandChildren(Node *node, const Position& pos);
-    double simulate(Node *node, Position& pos);
+    private:
+    // Policies
+    static double ucbValue(const Node *node);
+    static Node* selectBestScoreChild(const Node *node);
+    static double transitionZScore(const Node *node);
+
+    // Tree operations
+    static void expand(Node *node, const Position& pos);
+    static double simulate(const Node *node, Position& pos);
+    static void backpropagate(Node *node, double redScore, int moreVisits);
 };
 
-#endif
+#endif // MCTS_H

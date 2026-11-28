@@ -55,37 +55,13 @@ int main()
             continue;
         }
 
-        MonteCarloTree tree;
-        tree.init(pos);
-        while (tree.root->visits < ITERATIONS) {
-            tree.iterate();
-
-            if (tree.root->visits < ITERATIONS / 2)
-                continue;
-
-            Node *best = nullptr;
-            Node *secondBest = nullptr;
-            for (auto &child : tree.root->children) {
-                if (best == nullptr || child->visits > best->visits) {
-                    secondBest = best;
-                    best = child.get();
-                } else if (secondBest == nullptr || child->visits > secondBest->visits) {
-                    secondBest = child.get();
-                }
-            }
-
-            if (secondBest != nullptr && best->visits - secondBest->visits > ITERATIONS - tree.root->visits)
-                break;
-        }
-        
-        Node *best = nullptr;
-        for (auto &child : tree.root->children) {
-            if (best == nullptr || child->visits > best->visits) {
-                best = child.get();
-            }
+        MonteCarloTreeSearcher mcts;
+        mcts.init(pos);
+        while (mcts.tree.root->visits < ITERATIONS && !mcts.hasConverged(ITERATIONS)) {
+            mcts.iterate();
         }
 
-        info << best->move;
+        info << mcts.bestMove();
     }
 }
 

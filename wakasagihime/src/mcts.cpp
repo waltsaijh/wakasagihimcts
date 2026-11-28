@@ -8,39 +8,22 @@
 #include "../lib/movegen.h"
 #include "utils.h"
 
-// ---------------- Node ----------------
-
-void Node::updateScoreParams() {
-    sqrtLogVisits = std::sqrt(std::log(visits));
-    sqrtVisits = std::sqrt(visits);
-    upperBoundVariance = (score / visits) * (1 - (score / visits));
-}
-
-double Node::nodeValue() const {
-    if (visits == 0)
+double MonteCarloTreeSearcher::ucbValue(const Node *node) {
+    if (node->visits == 0)
         return std::numeric_limits<double>::infinity(); // Encourage exploration of unvisited
 
-    double avgScore = score / visits;
-    double explorationTerm = parent->sqrtLogVisits / sqrtVisits;
-    double ucbTunedVariance = upperBoundVariance + VARIANCE_CORRECTION * explorationTerm;
+    double explorationTerm = node->parent->sqrtLogVisits / node->sqrtVisits;
+    double ucbTunedVariance = node->upperBoundVariance + VARIANCE_CORRECTION * explorationTerm;
 
-    return avgScore + EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
+    return node->mean() + EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
 }
 
-// ---------------- MonteCarloTree ----------------
-
-void MonteCarloTree::init(const Position& pos) {
-    root = std::make_unique<Node>();
-    root->status = Status::Ongoing;
-    rootPos = pos;
-}
-
-Node* MonteCarloTree::selectBestScoreChild(Node *node) {
+Node* MonteCarloTreeSearcher::selectBestScoreChild(const Node *node) {
     Node* bestChild = nullptr;
     double bestValue = -std::numeric_limits<double>::infinity();
 
     for (auto &child : node->children) {
-        double value = child->nodeValue();
+        double value = ucbValue(child.get());
         if (value > bestValue) {
             bestValue = value;
             bestChild = child.get();
@@ -49,7 +32,30 @@ Node* MonteCarloTree::selectBestScoreChild(Node *node) {
     return bestChild;
 }
 
-void MonteCarloTree::expandChildren(Node *node, const Position& pos) {
+double MonteCarloTreeSearcher::transitionZScore(const Node *node) {
+    if (node->parent == nullptr)
+        return std::numeric_limits<double>::infinity();
+
+    const Node *bestSibling = nullptr;
+    for (auto &child : node->parent->children) {
+        if (child.get() == node)
+            continue;
+        if (bestSibling == nullptr || child->visits > bestSibling->visits)
+            bestSibling = child.get();
+    }
+
+    if (bestSibling == nullptr)
+        return std::numeric_limits<double>::infinity();
+
+    return nonInferZTest(node, bestSibling, SCORE_LOSS_TOLERANCE);
+}
+
+void MonteCarloTreeSearcher::init(const Position& pos) {
+    tree.init(pos);
+    expand(tree.root.get(), pos);
+}
+
+void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
     MoveList moves(pos);
     node->children.reserve(moves.size());
 
@@ -64,31 +70,70 @@ void MonteCarloTree::expandChildren(Node *node, const Position& pos) {
     node->expanded = true;
 }
 
-double MonteCarloTree::simulate(Node *node, Position& pos) {
+double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
     switch (node->status) {
         case Status::RedWin:   return getRedScore(Red);
         case Status::BlackWin: return getRedScore(Black);
         case Status::Draw:     return getRedScore(Mystery);
         default: break;
     }
-    int result = pos.simulate(strategy_random);
-    Color winner = (result > 0) ? pos.due_up() : (result < 0) ? ~pos.due_up() : Mystery;
+
+    int moveCount = 0;
+    Color winner;
+    while ((winner = pos.winner()) == NO_COLOR) {
+        MoveList moves(pos);
+        pos.do_move(strategy_random(moves));
+        moveCount++;
+    }
+
+    for (; moveCount > 0; moveCount--)
+        pos.undo_move();
+    
     return getRedScore(winner);
 }
 
-void MonteCarloTree::updateScore(Node *node, double redScore, int moreVisits) {
-    node->visits += moreVisits;
-    node->score += (node->player == Red) ? redScore : moreVisits - redScore;
-
-    node->updateScoreParams();
+void MonteCarloTreeSearcher::backpropagate(Node *node, double redScore, int moreVisits) {
+    while (node != nullptr) {
+        node->updateScore(redScore, moreVisits);
+        node = node->parent;
+    }
 }
 
-void MonteCarloTree::iterate() {
-    Position pos(rootPos);
-    Node *node = root.get();
+bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
+    const Node *root = tree.root.get();
+    if (root->visits < maxIterations / 2)
+        return false;
+
+    const Node *best = nullptr;
+    const Node *secondBest = nullptr;
+    for (auto &child : root->children) {
+        if (best == nullptr || child->visits > best->visits) {
+            secondBest = best;
+            best = child.get();
+        } else if (secondBest == nullptr || child->visits > secondBest->visits) {
+            secondBest = child.get();
+        }
+    }
+
+    return secondBest != nullptr && best->visits - secondBest->visits > maxIterations - root->visits;
+}
+
+Move MonteCarloTreeSearcher::bestMove() const {
+    const Node *best = nullptr;
+    for (auto &child : tree.root->children) {
+        if (best == nullptr || child->visits > best->visits) {
+            best = child.get();
+        }
+    }
+    return best->move;
+}
+
+void MonteCarloTreeSearcher::iterate() {
+    Position pos(tree.rootPos);
+    Node *node = tree.root.get();
 
     // 1. Selection
-    while (node->expanded) {
+    while (node->expanded && !node->children.empty()) {
         node = selectBestScoreChild(node);
         pos.do_move(node->move);
     }
@@ -97,11 +142,13 @@ void MonteCarloTree::iterate() {
         node->status = getStatus(pos.winner());
     }
 
+    double zScore = transitionZScore(node);
+
     // 2. Expansion
     double totalRedScore = 0.0;
     int totalMoreVisits = 0;
-    if (node->status == Status::Ongoing) {
-        expandChildren(node, pos);
+    if (node->status == Status::Ongoing && node->visits >= MIN_EXPANSION_VISITS && zScore >= Z_SCORE_THRESHOLD) {
+        expand(node, pos);
 
         // 3. Simulation
         for (auto &child : node->children) {
@@ -112,7 +159,7 @@ void MonteCarloTree::iterate() {
             for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
                 redScore += simulate(child.get(), pos);
             }
-            updateScore(child.get(), redScore, SIMULATIONS_PER_CHILD);
+            child->updateScore(redScore, SIMULATIONS_PER_CHILD);
 
             totalRedScore += redScore;
             totalMoreVisits += SIMULATIONS_PER_CHILD;
@@ -127,8 +174,5 @@ void MonteCarloTree::iterate() {
     }
 
     // 4. Back-propagation
-    while (node != nullptr) {
-        updateScore(node, totalRedScore, totalMoreVisits);
-        node = node->parent;
-    }
+    backpropagate(node, totalRedScore, totalMoreVisits);
 }
