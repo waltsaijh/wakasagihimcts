@@ -1,6 +1,7 @@
 #ifndef TREE_H
 #define TREE_H
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -17,22 +18,30 @@ struct Node {
     Color player = NO_COLOR; // The player who made the move to reach this node
     Move move; // The move that led to this node
 
-    double score = 0; // The total score of this node from simulations (from `player`'s view)
+    double score = 0.0; // The total score of this node from simulations (from `player`'s view)
+    double sumScoreSquared = 0.0; // The total squared score of this node from simulations (from `player`'s view)
     int visits = 0; // The number of simulations accounted to this node
 
     bool expanded = false; // Whether this node has been expanded (and generated children)
     Status status = Status::Unknown; // The status of the game at this node
 
+    double pendingRedScore = 0.0;
+    double pendingRedSquaredScore = 0.0;
+    int pendingVisits = 0;
+
+    double amafPlayerScore = 0.0;
+    int amafVisits = 0;
+
     // Caches
-    double sqrtLogVisits = 0.0;
     double sqrtVisits = 0.0;
-    double upperBoundVariance = 0.0; // Raw Bernoulli variance mu * (1 - mu)
+    int childTotalVisits = 0;
+    double sqrtLogChildTotalVisits = 0.0; // Sometimes child's visits
+    double sampleVariance = 0.0; // Sample variance: mean of squared score minus squared of mean score
 
     double mean() const { return score / visits; }
 
-    // Add `moreVisits` simulations whose total score (from Red's view) is `redScore`
-    void updateScore(double redScore, int moreVisits);
-    void updateScoreParams();
+    void pendScore(double redScore, double redScoreSquared, int moreVisits);
+    void updateScore(double redScore, double redScoreSquared, int moreVisits);
 };
 
 // The Monte-Carlo tree

@@ -3,6 +3,8 @@
 
 #include <memory>
 #include <sstream>
+#include <chrono>
+
 #include "lib/chess.h"
 #include "lib/helper.h"
 #include "lib/marisa.h"
@@ -34,12 +36,12 @@ __attribute__((constructor)) void prepare()
     init_magic<Cannon>(cannonTable, cannonMagics);
 }
 
-constexpr int ITERATIONS = 20000; // MCTS iterations per move
+constexpr int MAX_SIMULATIONS = 100000; // MCTS iterations per move
 
 // le fishe
 int main()
 {
-    std::string line;    
+    std::string line;
     /* read input board state */
     while (std::getline(std::cin, line)) {
         Position pos(line);
@@ -57,11 +59,18 @@ int main()
 
         MonteCarloTreeSearcher mcts;
         mcts.init(pos);
-        while (mcts.tree.root->visits < ITERATIONS && !mcts.hasConverged(ITERATIONS)) {
+        
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        double timeLeft = pos.time_left() / 1000;
+        while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < timeLeft - std::min(1.0, timeLeft * 0.95)) {
             mcts.iterate();
         }
 
-        info << mcts.bestMove();
+        // while (mcts.simulationCount < MAX_SIMULATIONS && !mcts.hasConverged(MAX_SIMULATIONS)) {
+        //     mcts.iterate();
+        // }
+
+        info << mcts.getBestMove();
     }
 }
 

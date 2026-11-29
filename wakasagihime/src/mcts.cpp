@@ -3,27 +3,37 @@
 #include <cmath>
 #include <limits>
 #include <algorithm>
+#include <cstring>
 
 #include "../lib/helper.h"
 #include "../lib/movegen.h"
 #include "utils.h"
 
-double MonteCarloTreeSearcher::ucbValue(const Node *node) {
+static bool playoutCache[2][1024] = { { false } };
+
+double MonteCarloTreeSearcher::getUCB(const Node *node) {
     if (node->visits == 0)
         return std::numeric_limits<double>::infinity(); // Encourage exploration of unvisited
 
-    double explorationTerm = node->parent->sqrtLogVisits / node->sqrtVisits;
-    double ucbTunedVariance = node->upperBoundVariance + VARIANCE_CORRECTION * explorationTerm;
+    double explorationTerm = node->parent->sqrtLogChildTotalVisits / node->sqrtVisits;
+    double ucbTunedVariance = node->sampleVariance + VARIANCE_CORRECTION * explorationTerm;
 
-    return node->mean() + EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
+    double nodeMean = node->mean();
+    double amafMean = node->amafVisits > 0 ? node->amafPlayerScore / node->amafVisits : 0.0;
+    double ucbExploration = EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
+
+    double visitsDouble = node->visits;
+    double beta = 1 / (1 + visitsDouble / node->amafVisits + 4 * visitsDouble * RAVE_WEIGHT);
+
+    return (1 - beta) * nodeMean + beta * amafMean + ucbExploration;
 }
 
-Node* MonteCarloTreeSearcher::selectBestScoreChild(const Node *node) {
+Node* MonteCarloTreeSearcher::getBestChild(const Node *node) {
     Node* bestChild = nullptr;
     double bestValue = -std::numeric_limits<double>::infinity();
 
     for (auto &child : node->children) {
-        double value = ucbValue(child.get());
+        double value = getUCB(child.get());
         if (value > bestValue) {
             bestValue = value;
             bestChild = child.get();
@@ -32,7 +42,7 @@ Node* MonteCarloTreeSearcher::selectBestScoreChild(const Node *node) {
     return bestChild;
 }
 
-double MonteCarloTreeSearcher::transitionZScore(const Node *node) {
+double MonteCarloTreeSearcher::getZScore(const Node *node) {
     if (node->parent == nullptr)
         return std::numeric_limits<double>::infinity();
 
@@ -47,7 +57,7 @@ double MonteCarloTreeSearcher::transitionZScore(const Node *node) {
     if (bestSibling == nullptr)
         return std::numeric_limits<double>::infinity();
 
-    return nonInferZTest(node, bestSibling, SCORE_LOSS_TOLERANCE);
+    return nonInferiorityZTest(node, bestSibling, SCORE_LOSS_TOLERANCE);
 }
 
 void MonteCarloTreeSearcher::init(const Position& pos) {
@@ -70,7 +80,7 @@ void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
     node->expanded = true;
 }
 
-double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
+double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos, std::vector<PlayerMove>& playouts) {
     switch (node->status) {
         case Status::RedWin:   return getRedScore(Red);
         case Status::BlackWin: return getRedScore(Black);
@@ -78,30 +88,83 @@ double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
         default: break;
     }
 
+    double redScore;
     int moveCount = 0;
-    Color winner;
-    while ((winner = pos.winner()) == NO_COLOR) {
+    while (true) {
+        if (pos.drawCounter() >= 30) {
+            redScore = getRedScore(Mystery);
+            break;
+        }
+
+        Color winner;
         MoveList moves(pos);
-        pos.do_move(strategy_random(moves));
+        if ((winner = getLAMIWinner(pos, moves)) != NO_COLOR) {
+            redScore = getRedScore(winner);
+            break;
+        }
+
+        Move mv = strategy_random(moves);
+        playouts.push_back({pos.due_up(), mv});
+        pos.do_move(mv);
         moveCount++;
     }
 
     for (; moveCount > 0; moveCount--)
         pos.undo_move();
-    
-    return getRedScore(winner);
+    return redScore;
 }
 
-void MonteCarloTreeSearcher::backpropagate(Node *node, double redScore, int moreVisits) {
-    while (node != nullptr) {
-        node->updateScore(redScore, moreVisits);
-        node = node->parent;
+void MonteCarloTreeSearcher::updateAndPendToParent(Node *node) {
+    if (node->pendingVisits == 0)
+        return;
+    
+    node->parent->updateScore(node->pendingRedScore, node->pendingRedSquaredScore, node->pendingVisits);
+    node->parent->pendScore(node->pendingRedScore, node->pendingRedSquaredScore, node->pendingVisits);
+    
+    node->pendingRedScore = 0;
+    node->pendingVisits = 0;
+    node->pendingRedSquaredScore = 0;
+}
+
+void MonteCarloTreeSearcher::backPropagate(Node *node) {
+    if (node->pendingVisits == 0)
+        return;
+    
+    Node *currNode = node->parent;
+    while (currNode != nullptr) {
+        currNode->updateScore(node->pendingRedScore, node->pendingRedSquaredScore, node->pendingVisits);
+        currNode = currNode->parent;
+    }
+
+    node->pendingRedScore = 0;
+    node->pendingVisits = 0;
+    node->pendingRedSquaredScore = 0;
+}
+
+void MonteCarloTreeSearcher::backPropagateAMAF(Node *node, double redScore, std::vector<PlayerMove>& playoutsAtLeaf) {
+    std::memset(playoutCache, false, sizeof(playoutCache));
+    
+    for (PlayerMove& pm : playoutsAtLeaf) {
+        playoutCache[pm.player][uint16_t(pm.move) & 0x3FF] = true;
+    }
+
+    Node *leafNode = node;
+    while (leafNode != nullptr) {
+        for (auto& child : leafNode->children) {
+            if (playoutCache[child->player][uint16_t(child->move) & 0x3FF]) {
+                child->amafVisits += 1;
+                child->amafPlayerScore += (child->player == Red) ? redScore : 1.0 - redScore;
+            }
+        }
+        if (leafNode->parent != nullptr)
+            playoutCache[leafNode->player][uint16_t(leafNode->move) & 0x3FF] = true;
+        leafNode = leafNode->parent;
     }
 }
 
 bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
     const Node *root = tree.root.get();
-    if (root->visits < maxIterations / 2)
+    if (simulationCount < maxIterations / 2)
         return false;
 
     const Node *best = nullptr;
@@ -115,10 +178,10 @@ bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
         }
     }
 
-    return secondBest != nullptr && best->visits - secondBest->visits > maxIterations - root->visits;
+    return secondBest != nullptr && best->visits - secondBest->visits > maxIterations - simulationCount;
 }
 
-Move MonteCarloTreeSearcher::bestMove() const {
+Move MonteCarloTreeSearcher::getBestMove() const {
     const Node *best = nullptr;
     for (auto &child : tree.root->children) {
         if (best == nullptr || child->visits > best->visits) {
@@ -134,7 +197,7 @@ void MonteCarloTreeSearcher::iterate() {
 
     // 1. Selection
     while (node->expanded && !node->children.empty()) {
-        node = selectBestScoreChild(node);
+        node = getBestChild(node);
         pos.do_move(node->move);
     }
 
@@ -142,12 +205,11 @@ void MonteCarloTreeSearcher::iterate() {
         node->status = getStatus(pos.winner());
     }
 
-    double zScore = transitionZScore(node);
-
     // 2. Expansion
-    double totalRedScore = 0.0;
-    int totalMoreVisits = 0;
-    if (node->status == Status::Ongoing && node->visits >= MIN_EXPANSION_VISITS && zScore >= Z_SCORE_THRESHOLD) {
+    std::vector<PlayerMove> playoutsAtLeaf;
+    if (node->status == Status::Ongoing
+        && node->visits >= MIN_EXPANSION_VISITS
+        && getZScore(node) >= Z_SCORE_THRESHOLD) {
         expand(node, pos);
 
         // 3. Simulation
@@ -155,24 +217,45 @@ void MonteCarloTreeSearcher::iterate() {
             pos.do_move(child->move);
             child->status = getStatus(pos.winner());
 
-            double redScore = 0.0;
+            double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
             for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-                redScore += simulate(child.get(), pos);
+                playoutsAtLeaf.clear();
+
+                auto redScore = simulate(child.get(), pos, playoutsAtLeaf);
+                totalRedScore += redScore;
+                totalRedScoreSquared += redScore * redScore;
+                
+                backPropagateAMAF(child.get(), redScore, playoutsAtLeaf);
             }
-            child->updateScore(redScore, SIMULATIONS_PER_CHILD);
+            
+            child->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+            child->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
 
-            totalRedScore += redScore;
-            totalMoreVisits += SIMULATIONS_PER_CHILD;
-
+            updateAndPendToParent(child.get());
             pos.undo_move();
         }
-    } else {
-        for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-            totalRedScore += simulate(node, pos);
-        }
-        totalMoreVisits += SIMULATIONS_PER_CHILD;
+        backPropagate(node);
+        simulationCount += SIMULATIONS_PER_CHILD * node->children.size();
     }
+    else // haha C# go brrr
+    {
+        double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
+        for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
+            playoutsAtLeaf.clear();
 
-    // 4. Back-propagation
-    backpropagate(node, totalRedScore, totalMoreVisits);
+            auto redScore = simulate(node, pos, playoutsAtLeaf);
+            totalRedScore += redScore;
+            totalRedScoreSquared += redScore * redScore;
+
+            backPropagateAMAF(node, redScore, playoutsAtLeaf);
+        }
+        
+        node->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+        node->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+
+        // if (node->status != Status::Ongoing)
+        backPropagate(node);
+
+        simulationCount += SIMULATIONS_PER_CHILD;
+    }
 }
