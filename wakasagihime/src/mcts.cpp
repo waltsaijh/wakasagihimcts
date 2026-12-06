@@ -8,8 +8,42 @@
 #include "../lib/helper.h"
 #include "../lib/movegen.h"
 #include "utils.h"
+#include "../lib/cdc.h"
 
-static bool playoutCache[2][1024] = { { false } };
+// Playout policy: P(move) proportional to exp(K * v), v = value of the captured piece (0 if no capture)
+constexpr double PLAYOUT_K = 10;
+//                                   G     A     E     R     H     C     S
+constexpr double CAPTURE_VALUE[] = { 1.0,  0.6,  0.5,  0.4,  0.3,  0.5,  0.2 };
+
+static int captureWeight[Hidden + 1];
+
+static bool initCaptureWeights() {
+    for (int t = 0; t <= Hidden; t++)
+        captureWeight[t] = 100;
+    for (int t = General; t <= Soldier; t++)
+        captureWeight[t] = (int)std::lround(100 * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
+    return true;
+}
+static bool captureWeightsReady = initCaptureWeights();
+
+static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
+    int weights[MAX_MOVES];
+    int total = 0, n = 0;
+    for (Move mv : moves) {
+        PieceType victim = pos.peek_piece_at(mv.to()).type;
+        int w = (victim == NO_PIECE || mv.from() == mv.to()) ? 100 : captureWeight[victim];
+        weights[n++] = w;
+        total += w;
+    }
+    int r = rng(total);
+    for (int i = 0; ; i++) {
+        r -= weights[i];
+        if (r < 0) return moves[i];
+    }
+}
+
+// static uint32_t playoutCache[SIDE_NB][Soldier + 1][1024] = {};
+// static uint32_t playoutStamp = 0;
 
 double MonteCarloTreeSearcher::getUCB(const Node *node) {
     if (node->visits == 0)
@@ -19,13 +53,14 @@ double MonteCarloTreeSearcher::getUCB(const Node *node) {
     double ucbTunedVariance = node->sampleVariance + VARIANCE_CORRECTION * explorationTerm;
 
     double nodeMean = node->mean();
-    double amafMean = node->amafVisits > 0 ? node->amafPlayerScore / node->amafVisits : 0.0;
+    // double amafMean = node->amafVisits > 0 ? node->amafPlayerScore / node->amafVisits : 0.0;
     double ucbExploration = EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
 
-    double visitsDouble = node->visits;
-    double beta = 1 / (1 + visitsDouble / node->amafVisits + 4 * visitsDouble * RAVE_WEIGHT);
+    // double visitsDouble = node->visits;
+    // double beta = 1 / (1 + visitsDouble / node->amafVisits + 4 * visitsDouble * RAVE_WEIGHT);
 
-    return (1 - beta) * nodeMean + beta * amafMean + ucbExploration;
+    // return (1 - beta) * nodeMean + beta * amafMean + ucbExploration;
+    return nodeMean + ucbExploration;
 }
 
 Node* MonteCarloTreeSearcher::getBestChild(const Node *node) {
@@ -75,16 +110,17 @@ void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
         childNode->parent = node;
         childNode->player = pos.due_up();
         childNode->move = mv;
+        // childNode->piece = pos.peek_piece_at(mv.from()).type;
         node->children.push_back(std::move(childNode));
     }
     node->expanded = true;
 }
 
-double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos, std::vector<PlayerMove>& playouts) {
+double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
     switch (node->status) {
-        case Status::RedWin:   return getRedScore(Red);
-        case Status::BlackWin: return getRedScore(Black);
-        case Status::Draw:     return getRedScore(Mystery);
+        case Status::RedWin:   return getRedScore(pos, Red);
+        case Status::BlackWin: return getRedScore(pos, Black);
+        case Status::Draw:     return getRedScore(pos, Mystery);
         default: break;
     }
 
@@ -92,19 +128,19 @@ double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos, std::ve
     int moveCount = 0;
     while (true) {
         if (pos.drawCounter() >= 30) {
-            redScore = getRedScore(Mystery);
+            redScore = getRedScore(pos, Mystery);
             break;
         }
 
         Color winner;
         MoveList moves(pos);
         if ((winner = getLAMIWinner(pos, moves)) != NO_COLOR) {
-            redScore = getRedScore(winner);
+            redScore = getRedScore(pos, winner);
             break;
         }
 
-        Move mv = strategy_random(moves);
-        playouts.push_back({pos.due_up(), mv});
+        Move mv = pickPlayoutMove(pos, moves);
+        // playouts.push_back({pos.due_up(), pos.peek_piece_at(mv.from()).type, mv});
         pos.do_move(mv);
         moveCount++;
     }
@@ -141,26 +177,26 @@ void MonteCarloTreeSearcher::backPropagate(Node *node) {
     node->pendingRedSquaredScore = 0;
 }
 
-void MonteCarloTreeSearcher::backPropagateAMAF(Node *node, double redScore, std::vector<PlayerMove>& playoutsAtLeaf) {
-    std::memset(playoutCache, false, sizeof(playoutCache));
-    
-    for (PlayerMove& pm : playoutsAtLeaf) {
-        playoutCache[pm.player][uint16_t(pm.move) & 0x3FF] = true;
-    }
-
-    Node *leafNode = node;
-    while (leafNode != nullptr) {
-        for (auto& child : leafNode->children) {
-            if (playoutCache[child->player][uint16_t(child->move) & 0x3FF]) {
-                child->amafVisits += 1;
-                child->amafPlayerScore += (child->player == Red) ? redScore : 1.0 - redScore;
-            }
-        }
-        if (leafNode->parent != nullptr)
-            playoutCache[leafNode->player][uint16_t(leafNode->move) & 0x3FF] = true;
-        leafNode = leafNode->parent;
-    }
-}
+// void MonteCarloTreeSearcher::backPropagateAMAF(Node *node, double redScore, std::vector<PlayerMove>& playoutsAtLeaf) {
+//     playoutStamp++; // invalidates every entry of the previous playout, no clearing needed
+//
+//     for (PlayerMove& pm : playoutsAtLeaf) {
+//         playoutCache[pm.player][pm.piece][uint16_t(pm.move) & 0x3FF] = playoutStamp;
+//     }
+//
+//     Node *leafNode = node;
+//     while (leafNode != nullptr) {
+//         for (auto& child : leafNode->children) {
+//             if (playoutCache[child->player][child->piece][uint16_t(child->move) & 0x3FF] == playoutStamp) {
+//                 child->amafVisits += 1;
+//                 child->amafPlayerScore += (child->player == Red) ? redScore : 1.0 - redScore;
+//             }
+//         }
+//         if (leafNode->parent != nullptr)
+//             playoutCache[leafNode->player][leafNode->piece][uint16_t(leafNode->move) & 0x3FF] = playoutStamp;
+//         leafNode = leafNode->parent;
+//     }
+// }
 
 bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
     const Node *root = tree.root.get();
@@ -206,7 +242,7 @@ void MonteCarloTreeSearcher::iterate() {
     }
 
     // 2. Expansion
-    std::vector<PlayerMove> playoutsAtLeaf;
+    // std::vector<PlayerMove> playoutsAtLeaf;
     if (node->status == Status::Ongoing
         && node->visits >= MIN_EXPANSION_VISITS
         && getZScore(node) >= Z_SCORE_THRESHOLD) {
@@ -219,13 +255,13 @@ void MonteCarloTreeSearcher::iterate() {
 
             double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
             for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-                playoutsAtLeaf.clear();
+                // playoutsAtLeaf.clear();
 
-                auto redScore = simulate(child.get(), pos, playoutsAtLeaf);
+                auto redScore = simulate(child.get(), pos);
                 totalRedScore += redScore;
                 totalRedScoreSquared += redScore * redScore;
                 
-                backPropagateAMAF(child.get(), redScore, playoutsAtLeaf);
+                // backPropagateAMAF(child.get(), redScore, playoutsAtLeaf);
             }
             
             child->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
@@ -241,13 +277,13 @@ void MonteCarloTreeSearcher::iterate() {
     {
         double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
         for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-            playoutsAtLeaf.clear();
+            // playoutsAtLeaf.clear();
 
-            auto redScore = simulate(node, pos, playoutsAtLeaf);
+            auto redScore = simulate(node, pos);
             totalRedScore += redScore;
             totalRedScoreSquared += redScore * redScore;
 
-            backPropagateAMAF(node, redScore, playoutsAtLeaf);
+            // backPropagateAMAF(node, redScore, playoutsAtLeaf);
         }
         
         node->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);

@@ -17,6 +17,7 @@ struct Node {
 
     Color player = NO_COLOR; // The player who made the move to reach this node
     Move move; // The move that led to this node
+    // PieceType piece = NO_PIECE; // The piece that made `move`
 
     double score = 0.0; // The total score of this node from simulations (from `player`'s view)
     double sumScoreSquared = 0.0; // The total squared score of this node from simulations (from `player`'s view)
@@ -29,8 +30,8 @@ struct Node {
     double pendingRedSquaredScore = 0.0;
     int pendingVisits = 0;
 
-    double amafPlayerScore = 0.0;
-    int amafVisits = 0;
+    // double amafPlayerScore = 0.0;
+    // int amafVisits = 0;
 
     // Caches
     double sqrtVisits = 0.0;

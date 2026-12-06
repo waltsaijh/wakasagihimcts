@@ -2,6 +2,7 @@
 #define UTILS_H
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 #include "../lib/chess.h"
@@ -9,8 +10,11 @@
 #include "../lib/types.h"
 #include "tree.h"
 
+constexpr double SCORE_FOR_EXTRA_PIECES = 0.15;
+
 struct PlayerMove {
     Color player;
+    // PieceType piece;
     Move move;
 };
 
@@ -23,10 +27,10 @@ constexpr Status getStatus(Color winner) {
     }
 }
 
-constexpr double getRedScore(Color winner) {
-    if (winner == Red) return 1.0;
-    if (winner == Mystery) return 0.5;
-    return 0.0;
+inline double getRedScore(const Position &pos, Color winner) {
+    if (winner == Red) return 0.85 + SCORE_FOR_EXTRA_PIECES * (pos.count(Red) / 16.0);
+    if (winner == Black) return 0.0 + SCORE_FOR_EXTRA_PIECES * (1 - pos.count(Black) / 16.0);
+    return 0.5;
 }
 
 // Late-and-might-illegal winner, but it only takes one MoveList generation
