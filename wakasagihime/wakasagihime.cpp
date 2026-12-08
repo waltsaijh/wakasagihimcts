@@ -42,6 +42,9 @@ constexpr int MAX_SIMULATIONS = 100000; // MCTS iterations per move
 int main()
 {
     std::string line;
+
+    MonteCarloTreeSearcher mcts;
+
     /* read input board state */
     while (std::getline(std::cin, line)) {
         Position pos(line);
@@ -57,8 +60,8 @@ int main()
             continue;
         }
 
-        MonteCarloTreeSearcher mcts;
-        mcts.init(pos);
+        if (!mcts.tryRerootByReplyMove(pos))
+            mcts.init(pos);
         
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         double timeLeft = pos.time_left() / 1000;
@@ -66,11 +69,11 @@ int main()
             mcts.iterate();
         }
 
-        // while (mcts.simulationCount < MAX_SIMULATIONS && !mcts.hasConverged(MAX_SIMULATIONS)) {
-        //     mcts.iterate();
-        // }
+        Move move = mcts.getBestMove();
+        pos.do_move(move);
+        mcts.moveRoot(pos, move);
 
-        info << mcts.getBestMove();
+        info << move;
     }
 }
 

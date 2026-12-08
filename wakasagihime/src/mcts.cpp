@@ -100,6 +100,37 @@ void MonteCarloTreeSearcher::init(const Position& pos) {
     expand(tree.root.get(), pos);
 }
 
+void MonteCarloTreeSearcher::moveRoot(const Position& pos, const Move& move) {
+    for (auto &child : tree.root->children) {
+        if (child->move != move)
+            continue;
+    
+        Node *newRoot = child.release();
+        newRoot->parent = nullptr;
+
+        tree.root.reset(newRoot);
+        tree.rootPos = pos;
+        return;
+    }
+}
+
+bool MonteCarloTreeSearcher::tryRerootByReplyMove(const Position& pos) {
+    if (!tree.root) return false; // No tree at first round
+    if (cannotLose(pos, Red) != rootSafeRed || cannotLose(pos, Black) != rootSafeBlack)
+        return false;
+
+    for (auto &reply: tree.root->children) {
+        tree.rootPos.do_move(reply->move);
+        if (tree.rootPos.pieces(Red) == pos.pieces(Red) && tree.rootPos.pieces(Black) == pos.pieces(Black)) {
+            moveRoot(pos, reply->move);
+            return true;
+        }
+
+        tree.rootPos.undo_move();
+    }
+    return false;
+}
+
 void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
     MoveList moves(pos);
     node->children.reserve(moves.size());

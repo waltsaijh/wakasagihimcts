@@ -19,7 +19,7 @@ constexpr int MAX_BUDGET_PER_CHILD = 20;
 constexpr int MIN_EXPANSION_VISITS = 20;
 
 // Transition probability
-constexpr double SCORE_LOSS_TOLERANCE = 0.15;
+constexpr double SCORE_LOSS_TOLERANCE = 0.1;
 constexpr double Z_SCORE_THRESHOLD = 1.282;
 
 // Early playout termination: score of a side that can no longer lose
@@ -36,6 +36,8 @@ class MonteCarloTreeSearcher {
     bool rootSafeBlack = false;
 
     void init(const Position& pos);
+    void moveRoot(const Position& pos, const Move& move);
+    bool tryRerootByReplyMove(const Position& pos);
     void iterate();
 
     bool hasConverged(int maxIterations) const;
