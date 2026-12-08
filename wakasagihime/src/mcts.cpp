@@ -1,5 +1,6 @@
 #include "mcts.h"
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <algorithm>
@@ -11,20 +12,17 @@
 #include "../lib/cdc.h"
 
 // Playout policy: P(move) proportional to exp(K * v), v = value of the captured piece (0 if no capture)
-constexpr double PLAYOUT_K = 10;
+constexpr double PLAYOUT_K = 3;
 //                                   G     A     E     R     H     C     S
 constexpr double CAPTURE_VALUE[] = { 1.0,  0.6,  0.5,  0.4,  0.3,  0.5,  0.2 };
 
-static int captureWeight[Hidden + 1];
-
-static bool initCaptureWeights() {
-    for (int t = 0; t <= Hidden; t++)
-        captureWeight[t] = 100;
+static const std::array<int, Hidden + 1> captureWeight = [] {
+    std::array<int, Hidden + 1> w;
+    w.fill(100);
     for (int t = General; t <= Soldier; t++)
-        captureWeight[t] = (int)std::lround(100 * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
-    return true;
-}
-static bool captureWeightsReady = initCaptureWeights();
+        w[t] = (int)std::lround(100 * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
+    return w;
+}();
 
 static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
     int weights[MAX_MOVES];
@@ -97,6 +95,8 @@ double MonteCarloTreeSearcher::getZScore(const Node *node) {
 
 void MonteCarloTreeSearcher::init(const Position& pos) {
     tree.init(pos);
+    rootSafeRed = cannotLose(pos, Red);
+    rootSafeBlack = cannotLose(pos, Black);
     expand(tree.root.get(), pos);
 }
 
@@ -116,7 +116,7 @@ void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
     node->expanded = true;
 }
 
-double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
+double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) const {
     switch (node->status) {
         case Status::RedWin:   return getRedScore(pos, Red);
         case Status::BlackWin: return getRedScore(pos, Black);
@@ -137,6 +137,12 @@ double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) {
         if ((winner = getLAMIWinner(pos, moves)) != NO_COLOR) {
             redScore = getRedScore(pos, winner);
             break;
+        }
+
+        // Material only changes on captures, so recheck only then
+        if (moveCount == 0 || pos.drawCounter() == 0) {
+            if (!rootSafeRed && cannotLose(pos, Red))     { redScore = SAFE_SIDE_SCORE; break; }
+            if (!rootSafeBlack && cannotLose(pos, Black)) { redScore = 1 - SAFE_SIDE_SCORE; break; }
         }
 
         Move mv = pickPlayoutMove(pos, moves);
@@ -228,13 +234,16 @@ Move MonteCarloTreeSearcher::getBestMove() const {
 }
 
 void MonteCarloTreeSearcher::iterate() {
-    Position pos(tree.rootPos);
+    // Work on the root position in place and undo back to it at the end (avoids copying a Position per iteration)
+    Position& pos = tree.rootPos;
     Node *node = tree.root.get();
+    int depth = 0;
 
     // 1. Selection
     while (node->expanded && !node->children.empty()) {
         node = getBestChild(node);
         pos.do_move(node->move);
+        depth++;
     }
 
     if (node->status == Status::Unknown) {
@@ -270,8 +279,28 @@ void MonteCarloTreeSearcher::iterate() {
             updateAndPendToParent(child.get());
             pos.undo_move();
         }
+
+        // Extra budget: N * (MAX_BUDGET_PER_CHILD - SIMULATIONS_PER_CHILD) playouts, allocated by UCB
+        int extraBudget = (int)node->children.size() * (MAX_BUDGET_PER_CHILD - SIMULATIONS_PER_CHILD);
+        for (int used = 0; used < extraBudget; used += SIMULATIONS_PER_CHILD) {
+            Node *child = getBestChild(node);
+            pos.do_move(child->move);
+
+            double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
+            for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
+                auto redScore = simulate(child, pos);
+                totalRedScore += redScore;
+                totalRedScoreSquared += redScore * redScore;
+            }
+
+            child->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+            child->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+            updateAndPendToParent(child);
+            pos.undo_move();
+        }
+
         backPropagate(node);
-        simulationCount += SIMULATIONS_PER_CHILD * node->children.size();
+        simulationCount += MAX_BUDGET_PER_CHILD * node->children.size();
     }
     else // haha C# go brrr
     {
@@ -294,4 +323,7 @@ void MonteCarloTreeSearcher::iterate() {
 
         simulationCount += SIMULATIONS_PER_CHILD;
     }
+
+    while (depth-- > 0)
+        pos.undo_move();
 }
