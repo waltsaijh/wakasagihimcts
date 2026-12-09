@@ -11,7 +11,6 @@
 #include "utils.h"
 #include "../lib/cdc.h"
 
-// Playout policy: P(move) proportional to exp(K * v), v = value of the captured piece (0 if no capture)
 constexpr double PLAYOUT_K = 3;
 //                                   G     A     E     R     H     C     S
 constexpr double CAPTURE_VALUE[] = { 1.0,  0.6,  0.5,  0.4,  0.3,  0.5,  0.2 };
@@ -95,8 +94,8 @@ double MonteCarloTreeSearcher::getZScore(const Node *node) {
 
 void MonteCarloTreeSearcher::init(const Position& pos) {
     tree.init(pos);
-    rootSafeRed = cannotLose(pos, Red);
-    rootSafeBlack = cannotLose(pos, Black);
+    // rootSafeRed = cannotLose(pos, Red);
+    // rootSafeBlack = cannotLose(pos, Black);
     expand(tree.root.get(), pos);
 }
 
@@ -116,8 +115,8 @@ void MonteCarloTreeSearcher::moveRoot(const Position& pos, const Move& move) {
 
 bool MonteCarloTreeSearcher::tryRerootByReplyMove(const Position& pos) {
     if (!tree.root) return false; // No tree at first round
-    if (cannotLose(pos, Red) != rootSafeRed || cannotLose(pos, Black) != rootSafeBlack)
-        return false;
+    // if (cannotLose(pos, Red) != rootSafeRed || cannotLose(pos, Black) != rootSafeBlack)
+    //     return false;
 
     for (auto &reply: tree.root->children) {
         tree.rootPos.do_move(reply->move);
@@ -170,11 +169,11 @@ double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) const {
             break;
         }
 
-        // Material only changes on captures, so recheck only then
-        if (moveCount == 0 || pos.drawCounter() == 0) {
-            if (!rootSafeRed && cannotLose(pos, Red))     { redScore = SAFE_SIDE_SCORE; break; }
-            if (!rootSafeBlack && cannotLose(pos, Black)) { redScore = 1 - SAFE_SIDE_SCORE; break; }
-        }
+        // // Material only changes on captures, so recheck only then
+        // if (moveCount == 0 || pos.drawCounter() == 0) {
+        //     if (!rootSafeRed && cannotLose(pos, Red))     { redScore = SAFE_SIDE_SCORE; break; }
+        //     if (!rootSafeBlack && cannotLose(pos, Black)) { redScore = 1 - SAFE_SIDE_SCORE; break; }
+        // }
 
         Move mv = pickPlayoutMove(pos, moves);
         // playouts.push_back({pos.due_up(), pos.peek_piece_at(mv.from()).type, mv});
