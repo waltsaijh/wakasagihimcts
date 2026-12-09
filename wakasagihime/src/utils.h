@@ -64,17 +64,17 @@ inline Color getLAMIWinner(Position& pos, const MoveList& moves) {
     return NO_COLOR;
 }
 
-// If my performance is NOT 10% (errorTolerance) worse than best sibling
-constexpr double nonInferiorityZTest(const Node *a, const Node *b, double errorTolerance) {
-    if (a->visits == 0 || b->visits == 0)
-        return std::numeric_limits<double>::infinity();
-
-    double diff = a->mean() - b->mean() + errorTolerance;
-    double stdErr = std::sqrt((a->sampleVariance / a->visits) + (b->sampleVariance / b->visits));
-    if (stdErr == 0.0)
-        return (diff >= 0) ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
-
-    return diff / stdErr;
-}
+// // If my performance is NOT 10% (errorTolerance) worse than best sibling
+// constexpr double nonInferiorityZTest(const Node *a, const Node *b, double errorTolerance) {
+//     if (a->visits == 0 || b->visits == 0)
+//         return std::numeric_limits<double>::infinity();
+//
+//     double diff = a->mean() - b->mean() + errorTolerance;
+//     double stdErr = std::sqrt((a->sampleVariance / a->visits) + (b->sampleVariance / b->visits));
+//     if (stdErr == 0.0)
+//         return (diff >= 0) ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
+//
+//     return diff / stdErr;
+// }
 
 #endif // UTILS_H

@@ -74,23 +74,23 @@ Node* MonteCarloTreeSearcher::getBestChild(const Node *node) {
     return bestChild;
 }
 
-double MonteCarloTreeSearcher::getZScore(const Node *node) {
-    if (node->parent == nullptr)
-        return std::numeric_limits<double>::infinity();
-
-    const Node *bestSibling = nullptr;
-    for (auto &child : node->parent->children) {
-        if (child.get() == node || child->pruned)
-            continue;
-        if (bestSibling == nullptr || child->visits > bestSibling->visits)
-            bestSibling = child.get();
-    }
-
-    if (bestSibling == nullptr)
-        return std::numeric_limits<double>::infinity();
-
-    return nonInferiorityZTest(node, bestSibling, SCORE_LOSS_TOLERANCE);
-}
+// double MonteCarloTreeSearcher::getZScore(const Node *node) {
+//     if (node->parent == nullptr)
+//         return std::numeric_limits<double>::infinity();
+//
+//     const Node *bestSibling = nullptr;
+//     for (auto &child : node->parent->children) {
+//         if (child.get() == node || child->pruned)
+//             continue;
+//         if (bestSibling == nullptr || child->visits > bestSibling->visits)
+//             bestSibling = child.get();
+//     }
+//
+//     if (bestSibling == nullptr)
+//         return std::numeric_limits<double>::infinity();
+//
+//     return nonInferiorityZTest(node, bestSibling, SCORE_LOSS_TOLERANCE);
+// }
 
 void MonteCarloTreeSearcher::init(const Position& pos) {
     tree.init(pos);
@@ -213,7 +213,6 @@ void MonteCarloTreeSearcher::progressivePrune(Node *node) {
 
     int bestIndex = -1;
     double bestLowerScore = -std::numeric_limits<double>::infinity();
-    bool hasSomethingToPrune = false;
     
     // For each child, store the standard error to cache if it's valid in PP comparison
     for (int i = 0; i < n; i++) {
@@ -230,43 +229,57 @@ void MonteCarloTreeSearcher::progressivePrune(Node *node) {
             
         standardErrs[i] = se;
         
-        if (bestIndex != -1)
-            hasSomethingToPrune = true;
-        
         double lower = child->mean() - PP_RD * se;
         if (lower > bestLowerScore) {
             bestLowerScore = lower;
             bestIndex = i;
         }
     }
-    if (bestIndex < 0 || !hasSomethingToPrune)
+    // Soft pruning: even with a single active child, pruned children must still be rechecked
+    if (bestIndex < 0)
         return;
 
     for (int i = 0; i < n; i++) {
-        if (i == bestIndex || standardErrs[i] < 0)
+        Node *child = node->children[i].get();
+        if (i == bestIndex)
             continue;
-            
-        // Progressive pruning formula: If my upper score is worse than best lower score
-        if (node->children[i]->mean() + PP_RD * standardErrs[i] < bestLowerScore)
-            prune(node->children[i].get());
+
+        if (child->pruned) {
+            // A pruned child's statistics are frozen; reactivate it once it is no longer statistically inferior,
+            // with a margin (hysteresis) so children near the threshold do not flip back and forth
+            if (child->mean() + PP_RD * standardError(child) >= bestLowerScore + PP_UNPRUNE_MARGIN)
+                unprune(child);
+        } else if (standardErrs[i] >= 0
+                   && child->mean() + PP_RD * standardErrs[i] < bestLowerScore) {
+            // Progressive pruning formula: If my upper score is worse than best lower score
+            prune(child);
+        }
     }
 }
 
 void MonteCarloTreeSearcher::prune(Node *node) {
     node->pruned = true;
+    applyToAncestors(node, -1);
+}
 
+void MonteCarloTreeSearcher::unprune(Node *node) {
+    node->pruned = false;
+    applyToAncestors(node, +1);
+}
+
+// Add (sign = +1) or remove (sign = -1) the statistics of `node` to/from all of its ancestors
+void MonteCarloTreeSearcher::applyToAncestors(Node *node, int sign) {
     int visits = node->visits;
     double redScore = (node->player == Red) ? node->score : visits - node->score;
     double redScoreSquared = (node->player == Red) ? node->sumScoreSquared : node->sumScoreSquared + visits - 2 * node->score;
 
-    // Remove the contribution from pruned node
     Node *parent = node->parent;
-    parent->childTotalVisits -= visits;
+    parent->childTotalVisits += sign * visits;
     parent->sqrtLogChildTotalVisits = parent->childTotalVisits > 1 ? std::sqrt(std::log(parent->childTotalVisits)) : 0.0;
 
-    // Back propagate for this pruning
+    // Back propagate the change
     for (Node *curr = parent; curr != nullptr; curr = curr->parent)
-        curr->updateScore(-redScore, -redScoreSquared, -visits);
+        curr->updateScore(sign * redScore, sign * redScoreSquared, sign * visits);
 }
 
 // Unused
@@ -321,11 +334,12 @@ void MonteCarloTreeSearcher::iterate() {
         node->status = getStatus(pos.winner());
     }
 
-    // 2. Expansion: both visit count & transition probs are implemented
+    // 2. Expansion: visit count (transition probs commented out)
     if (node->status == Status::Ongoing
         && node->visits >= MIN_EXPANSION_VISITS
         && Node::liveNodes < MAX_NODES
-        && getZScore(node) >= Z_SCORE_THRESHOLD) {
+        // && getZScore(node) >= Z_SCORE_THRESHOLD
+        ) {
         expand(node, pos);
 
         // 3. Simulation: all-ends-at-once + implementation #2 (some budget for each, then some budget for best score child)

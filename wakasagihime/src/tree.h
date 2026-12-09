@@ -23,7 +23,7 @@ struct Node {
     int visits = 0; // The number of simulations accounted to this node
 
     bool expanded = false; // Whether this node has been expanded (and generated children)
-    bool pruned = false; // Hard-pruned by progressive pruning: never selected again
+    bool pruned = false; // Soft-pruned by progressive pruning: skipped until reactivated
     Status status = Status::Unknown; // The status of the game at this node
 
     double pendingRedScore = 0.0;
