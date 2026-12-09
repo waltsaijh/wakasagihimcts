@@ -285,6 +285,7 @@ void MonteCarloTreeSearcher::iterate() {
     // std::vector<PlayerMove> playoutsAtLeaf;
     if (node->status == Status::Ongoing
         && node->visits >= MIN_EXPANSION_VISITS
+        && Node::liveNodes < MAX_NODES
         && getZScore(node) >= Z_SCORE_THRESHOLD) {
         expand(node, pos);
 

@@ -41,6 +41,11 @@ struct Node {
 
     double mean() const { return score / visits; }
 
+    // Number of nodes currently alive, used to bound memory usage
+    static inline int liveNodes = 0;
+    Node() { liveNodes++; }
+    ~Node() { liveNodes--; }
+
     void pendScore(double redScore, double redScoreSquared, int moreVisits);
     void updateScore(double redScore, double redScoreSquared, int moreVisits);
 };

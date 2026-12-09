@@ -17,6 +17,8 @@ constexpr double EXPLORATION = 0.5;
 constexpr int SIMULATIONS_PER_CHILD = 5;
 constexpr int MAX_BUDGET_PER_CHILD = 20;
 constexpr int MIN_EXPANSION_VISITS = 20;
+// Stop growing the tree beyond this (about 200 MB; the memory limit is 400 MB)
+constexpr int MAX_NODES = 1500000;
 
 // Transition probability
 constexpr double SCORE_LOSS_TOLERANCE = 0.1;
