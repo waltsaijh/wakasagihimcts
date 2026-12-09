@@ -12,36 +12,128 @@
 #include "utils.h"
 #include "../lib/cdc.h"
 
-// So that we can present a double with int
-constexpr int CAPTURE_WEIGHT_SCALING_FACTOR = 100;
 constexpr double PLAYOUT_K = 3;
 //                                   G     A     E     R     H     C     S
 constexpr double CAPTURE_VALUE[] = { 1.0,  0.6,  0.5,  0.4,  0.3,  0.5,  0.2 };
 
-// Temperature formula: e^(kV); Converting it into integer since we use so-called "better" rng which produces an integer
-static const std::array<int, Hidden + 1> captureWeight = [] {
-    std::array<int, Hidden + 1> w;
-    w.fill(CAPTURE_WEIGHT_SCALING_FACTOR);
+// Precompute e^(K * v) for each kind
+static const std::array<double, Soldier + 1> expGain = [] {
+    std::array<double, Soldier + 1> e;
     for (int t = General; t <= Soldier; t++)
-        w[t] = (int)std::lround(CAPTURE_WEIGHT_SCALING_FACTOR * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
-    return w;
+        e[t] = std::exp(PLAYOUT_K * CAPTURE_VALUE[t]);
+    return e;
 }();
 
-// Weighted random choice for moves: capture move weight = captureWeight[:], normal move weight = CAPTURE_WEIGHT_SCALING_FACTOR
-static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
-    int weights[MAX_MOVES];
-    int total = 0, n = 0;
-    for (Move mv : moves) {
-        PieceType victim = pos.peek_piece_at(mv.to()).type;
-        int w = (victim == NO_PIECE || mv.from() == mv.to()) ? CAPTURE_WEIGHT_SCALING_FACTOR : captureWeight[victim];
-        weights[n++] = w;
-        total += w;
+// Too slow for if-else-based capture-checking
+static const std::array<std::array<bool, Soldier + 1>, Soldier + 1> canCaptureByWalk = [] {
+    std::array<std::array<bool, Soldier + 1>, Soldier + 1> e = {};
+    for (int attacker = General; attacker <= Soldier; attacker++) {
+        if (attacker == Cannon)
+            continue;
+        for (int victim = General; victim <= Soldier; victim++)
+            e[attacker][victim] = PieceType(attacker) > PieceType(victim);
     }
-    int r = rng(total);
-    for (int i = 0; ; i++) {
+    return e;
+}();
+
+// Assume my piece is on the square, whether the opponent can capture my piece (cannon considered)
+static bool isThreatened(Square sq, PieceType pt, const Board capturers[], Board cannons, Board occupied) {
+    if (PseudoAttacks[sq] & capturers[pt])
+        return true;
+    for (Square c : BoardIter(cannons)) {
+        if (attacks_bb(Cannon, c, occupied) & ~PseudoAttacks[c] & square_bb(sq))
+            return true;
+    }
+    return false;
+}
+
+// Weighted random choice for moves, weight = e^(K * v) as described above
+static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
+    const Color enemy = ~pos.due_up();
+    const Board occupied = pos.pieces();
+
+    Board commonDanger[Soldier + 1] = {};
+    Board cannonDanger = 0;
+    for (int attacker = General; attacker <= Soldier; attacker++) {
+        Board b = pos.pieces(enemy, PieceType(attacker));
+        if (!b || attacker == Cannon)
+            continue;
+
+        Board attackBoard = 0;
+        for (Square sq : BoardIter(b)) {
+            attackBoard |= PseudoAttacks[sq];
+        }
+        for (int victim = General; victim <= Soldier; victim++) {
+            if (canCaptureByWalk[attacker][victim])
+                commonDanger[victim] |= attackBoard;
+        }
+    }
+    
+    for (Square sq : BoardIter(pos.pieces(enemy, Cannon))) {
+        const int directions[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        
+        for (const auto& dir : directions) {
+            bool hasFoundScreen = false;
+            int file = file_of(sq);
+            int rank = rank_of(sq);
+
+            while (true) {
+                file += dir[0];
+                rank += dir[1];
+
+                if (file < 0 || file >= 8 || rank < 0 || rank >= 4)
+                    break;
+
+                Square s = make_square(File(file), Rank(rank));
+                bool isOccupied = occupied & square_bb(s);
+
+                if (!hasFoundScreen) {
+                    if (isOccupied)
+                        hasFoundScreen = true;
+                    continue;
+                }
+
+                cannonDanger |= square_bb(s);
+                if (isOccupied)
+                    break;
+            }
+        }
+    }
+
+    double weights[MAX_MOVES];
+    double total = 0.0;
+    int n = 0;
+    for (Move mv : moves) {
+        double weight = 1.0;
+        
+        Board moveFrom = square_bb(mv.from());
+        Board moveTo = square_bb(mv.to());
+        PieceType moverPiece = pos.peek_piece_at(mv.from()).type;
+        PieceType victimPiece = pos.peek_piece_at(mv.to()).type;
+
+        Board danger = commonDanger[moverPiece] | cannonDanger;
+
+        // If I can capture an enemy piece
+        if (victimPiece != NO_PIECE)
+            weight *= expGain[victimPiece];
+        
+        // If I move to a square where can be captured by an enemy piece
+        if (danger & moveTo)
+            weight /= expGain[moverPiece];
+        // If I can escape from being captured by an enemy piece
+        else if (danger & moveFrom)
+            weight *= expGain[moverPiece];
+        
+        weights[n++] = weight;
+        total += weight;
+    }
+
+    double r = rng() * (1.0 / 4294967296.0) * total; // rng in [0,1)
+    for (int i = 0; i < n - 1; i++) {
         r -= weights[i];
         if (r < 0) return moves[i];
     }
+    return moves[n - 1];
 }
 
 // UCB1-Tuned

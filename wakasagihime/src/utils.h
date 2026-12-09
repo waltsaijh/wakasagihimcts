@@ -33,6 +33,10 @@ constexpr Status getStatus(Color winner) {
     }
 }
 
+inline Square toSquare(Board b) {
+    return b ? Square(__builtin_ctzll(b)) : SQ_NONE;
+}
+
 inline int getMaterial(const Position &pos, Color c) {
     int total = 0;
     for (int t = General; t <= Soldier; t++)
