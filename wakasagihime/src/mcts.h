@@ -24,18 +24,16 @@ constexpr int MAX_NODES = 1500000;
 constexpr double SCORE_LOSS_TOLERANCE = 0.1;
 constexpr double Z_SCORE_THRESHOLD = 1.282;
 
-// Early playout termination: score of a side that can no longer lose
-constexpr double SAFE_SIDE_SCORE = 0.6;
-
-// constexpr double RAVE_WEIGHT = 0.001;
+// Progressive pruning (hard): a child is cut once its [mean - RD*sigma, mean + RD*sigma] lies
+// entirely below a sibling's, where sigma is the standard error of the mean
+constexpr int PP_MIN_VISITS = 1000;
+constexpr double PP_RD = 3.0;
+constexpr double PP_SIGMA_EQUALITY = 0.01; // Only children with sigma below this are compared
 
 class MonteCarloTreeSearcher {
     public:
     MCT tree;
     int simulationCount = 0;
-    // Whether a side already cannot lose at the root; no early termination for it then
-    bool rootSafeRed = false;
-    bool rootSafeBlack = false;
 
     void init(const Position& pos);
     void moveRoot(const Position& pos, const Move& move);
@@ -53,7 +51,8 @@ class MonteCarloTreeSearcher {
     double simulate(const Node *node, Position& pos) const;
     static void updateAndPendToParent(Node *node);
     static void backPropagate(Node *node);
-    // static void backPropagateAMAF(Node *node, double redScore, std::vector<PlayerMove>& playoutsAtLeaf);
+    static void progressivePrune(Node *node);
+    static void prune(Node *node);
 };
 
 #endif // MCTS_H

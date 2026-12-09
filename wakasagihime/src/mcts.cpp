@@ -5,30 +5,35 @@
 #include <limits>
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "../lib/helper.h"
 #include "../lib/movegen.h"
 #include "utils.h"
 #include "../lib/cdc.h"
 
+// So that we can present a double with int
+constexpr int CAPTURE_WEIGHT_SCALING_FACTOR = 100;
 constexpr double PLAYOUT_K = 3;
 //                                   G     A     E     R     H     C     S
 constexpr double CAPTURE_VALUE[] = { 1.0,  0.6,  0.5,  0.4,  0.3,  0.5,  0.2 };
 
+// Temperature formula: e^(kV); Converting it into integer since we use so-called "better" rng which produces an integer
 static const std::array<int, Hidden + 1> captureWeight = [] {
     std::array<int, Hidden + 1> w;
-    w.fill(100);
+    w.fill(CAPTURE_WEIGHT_SCALING_FACTOR);
     for (int t = General; t <= Soldier; t++)
-        w[t] = (int)std::lround(100 * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
+        w[t] = (int)std::lround(CAPTURE_WEIGHT_SCALING_FACTOR * std::exp(PLAYOUT_K * CAPTURE_VALUE[t]));
     return w;
 }();
 
+// Weighted random choice for moves: capture move weight = captureWeight[:], normal move weight = CAPTURE_WEIGHT_SCALING_FACTOR
 static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
     int weights[MAX_MOVES];
     int total = 0, n = 0;
     for (Move mv : moves) {
         PieceType victim = pos.peek_piece_at(mv.to()).type;
-        int w = (victim == NO_PIECE || mv.from() == mv.to()) ? 100 : captureWeight[victim];
+        int w = (victim == NO_PIECE || mv.from() == mv.to()) ? CAPTURE_WEIGHT_SCALING_FACTOR : captureWeight[victim];
         weights[n++] = w;
         total += w;
     }
@@ -39,9 +44,7 @@ static Move pickPlayoutMove(const Position& pos, MoveList& moves) {
     }
 }
 
-// static uint32_t playoutCache[SIDE_NB][Soldier + 1][1024] = {};
-// static uint32_t playoutStamp = 0;
-
+// UCB1-Tuned
 double MonteCarloTreeSearcher::getUCB(const Node *node) {
     if (node->visits == 0)
         return std::numeric_limits<double>::infinity(); // Encourage exploration of unvisited
@@ -50,13 +53,8 @@ double MonteCarloTreeSearcher::getUCB(const Node *node) {
     double ucbTunedVariance = node->sampleVariance + VARIANCE_CORRECTION * explorationTerm;
 
     double nodeMean = node->mean();
-    // double amafMean = node->amafVisits > 0 ? node->amafPlayerScore / node->amafVisits : 0.0;
     double ucbExploration = EXPLORATION * explorationTerm * std::sqrt(std::min(ucbTunedVariance, MAX_UCB_VARIANCE));
 
-    // double visitsDouble = node->visits;
-    // double beta = 1 / (1 + visitsDouble / node->amafVisits + 4 * visitsDouble * RAVE_WEIGHT);
-
-    // return (1 - beta) * nodeMean + beta * amafMean + ucbExploration;
     return nodeMean + ucbExploration;
 }
 
@@ -65,6 +63,8 @@ Node* MonteCarloTreeSearcher::getBestChild(const Node *node) {
     double bestValue = -std::numeric_limits<double>::infinity();
 
     for (auto &child : node->children) {
+        if (child->pruned)
+            continue;
         double value = getUCB(child.get());
         if (value > bestValue) {
             bestValue = value;
@@ -80,7 +80,7 @@ double MonteCarloTreeSearcher::getZScore(const Node *node) {
 
     const Node *bestSibling = nullptr;
     for (auto &child : node->parent->children) {
-        if (child.get() == node)
+        if (child.get() == node || child->pruned)
             continue;
         if (bestSibling == nullptr || child->visits > bestSibling->visits)
             bestSibling = child.get();
@@ -94,8 +94,6 @@ double MonteCarloTreeSearcher::getZScore(const Node *node) {
 
 void MonteCarloTreeSearcher::init(const Position& pos) {
     tree.init(pos);
-    // rootSafeRed = cannotLose(pos, Red);
-    // rootSafeBlack = cannotLose(pos, Black);
     expand(tree.root.get(), pos);
 }
 
@@ -115,8 +113,6 @@ void MonteCarloTreeSearcher::moveRoot(const Position& pos, const Move& move) {
 
 bool MonteCarloTreeSearcher::tryRerootByReplyMove(const Position& pos) {
     if (!tree.root) return false; // No tree at first round
-    // if (cannotLose(pos, Red) != rootSafeRed || cannotLose(pos, Black) != rootSafeBlack)
-    //     return false;
 
     for (auto &reply: tree.root->children) {
         tree.rootPos.do_move(reply->move);
@@ -140,7 +136,6 @@ void MonteCarloTreeSearcher::expand(Node *node, const Position& pos) {
         childNode->parent = node;
         childNode->player = pos.due_up();
         childNode->move = mv;
-        // childNode->piece = pos.peek_piece_at(mv.from()).type;
         node->children.push_back(std::move(childNode));
     }
     node->expanded = true;
@@ -169,14 +164,7 @@ double MonteCarloTreeSearcher::simulate(const Node *node, Position& pos) const {
             break;
         }
 
-        // // Material only changes on captures, so recheck only then
-        // if (moveCount == 0 || pos.drawCounter() == 0) {
-        //     if (!rootSafeRed && cannotLose(pos, Red))     { redScore = SAFE_SIDE_SCORE; break; }
-        //     if (!rootSafeBlack && cannotLose(pos, Black)) { redScore = 1 - SAFE_SIDE_SCORE; break; }
-        // }
-
         Move mv = pickPlayoutMove(pos, moves);
-        // playouts.push_back({pos.due_up(), pos.peek_piece_at(mv.from()).type, mv});
         pos.do_move(mv);
         moveCount++;
     }
@@ -213,27 +201,75 @@ void MonteCarloTreeSearcher::backPropagate(Node *node) {
     node->pendingRedSquaredScore = 0;
 }
 
-// void MonteCarloTreeSearcher::backPropagateAMAF(Node *node, double redScore, std::vector<PlayerMove>& playoutsAtLeaf) {
-//     playoutStamp++; // invalidates every entry of the previous playout, no clearing needed
-//
-//     for (PlayerMove& pm : playoutsAtLeaf) {
-//         playoutCache[pm.player][pm.piece][uint16_t(pm.move) & 0x3FF] = playoutStamp;
-//     }
-//
-//     Node *leafNode = node;
-//     while (leafNode != nullptr) {
-//         for (auto& child : leafNode->children) {
-//             if (playoutCache[child->player][child->piece][uint16_t(child->move) & 0x3FF] == playoutStamp) {
-//                 child->amafVisits += 1;
-//                 child->amafPlayerScore += (child->player == Red) ? redScore : 1.0 - redScore;
-//             }
-//         }
-//         if (leafNode->parent != nullptr)
-//             playoutCache[leafNode->player][leafNode->piece][uint16_t(leafNode->move) & 0x3FF] = playoutStamp;
-//         leafNode = leafNode->parent;
-//     }
-// }
+static double standardError(const Node *node) {
+    return std::sqrt(node->sampleVariance / node->visits);
+}
 
+void MonteCarloTreeSearcher::progressivePrune(Node *node) {
+    const int n = (int)node->children.size();
+    
+    double standardErrs[MAX_MOVES];
+    std::fill(standardErrs, standardErrs + n, -1.0);
+
+    int bestIndex = -1;
+    double bestLowerScore = -std::numeric_limits<double>::infinity();
+    bool hasSomethingToPrune = false;
+    
+    // For each child, store the standard error to cache if it's valid in PP comparison
+    for (int i = 0; i < n; i++) {
+        const Node *child = node->children[i].get();
+        if (child->pruned)
+            continue;
+        
+        if (child->visits < PP_MIN_VISITS)
+            continue;
+
+        double se = standardError(child);
+        if (se >= PP_SIGMA_EQUALITY)
+            continue;
+            
+        standardErrs[i] = se;
+        
+        if (bestIndex != -1)
+            hasSomethingToPrune = true;
+        
+        double lower = child->mean() - PP_RD * se;
+        if (lower > bestLowerScore) {
+            bestLowerScore = lower;
+            bestIndex = i;
+        }
+    }
+    if (bestIndex < 0 || !hasSomethingToPrune)
+        return;
+
+    for (int i = 0; i < n; i++) {
+        if (i == bestIndex || standardErrs[i] < 0)
+            continue;
+            
+        // Progressive pruning formula: If my upper score is worse than best lower score
+        if (node->children[i]->mean() + PP_RD * standardErrs[i] < bestLowerScore)
+            prune(node->children[i].get());
+    }
+}
+
+void MonteCarloTreeSearcher::prune(Node *node) {
+    node->pruned = true;
+
+    int visits = node->visits;
+    double redScore = (node->player == Red) ? node->score : visits - node->score;
+    double redScoreSquared = (node->player == Red) ? node->sumScoreSquared : node->sumScoreSquared + visits - 2 * node->score;
+
+    // Remove the contribution from pruned node
+    Node *parent = node->parent;
+    parent->childTotalVisits -= visits;
+    parent->sqrtLogChildTotalVisits = parent->childTotalVisits > 1 ? std::sqrt(std::log(parent->childTotalVisits)) : 0.0;
+
+    // Back propagate for this pruning
+    for (Node *curr = parent; curr != nullptr; curr = curr->parent)
+        curr->updateScore(-redScore, -redScoreSquared, -visits);
+}
+
+// Unused
 bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
     const Node *root = tree.root.get();
     if (simulationCount < maxIterations / 2)
@@ -242,6 +278,8 @@ bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
     const Node *best = nullptr;
     const Node *secondBest = nullptr;
     for (auto &child : root->children) {
+        if (child->pruned)
+            continue;
         if (best == nullptr || child->visits > best->visits) {
             secondBest = best;
             best = child.get();
@@ -256,6 +294,8 @@ bool MonteCarloTreeSearcher::hasConverged(int maxIterations) const {
 Move MonteCarloTreeSearcher::getBestMove() const {
     const Node *best = nullptr;
     for (auto &child : tree.root->children) {
+        if (child->pruned)
+            continue;
         if (best == nullptr || child->visits > best->visits) {
             best = child.get();
         }
@@ -269,8 +309,9 @@ void MonteCarloTreeSearcher::iterate() {
     Node *node = tree.root.get();
     int depth = 0;
 
-    // 1. Selection
+    // 1. Selection & Progressive Pruning
     while (node->expanded && !node->children.empty()) {
+        progressivePrune(node);
         node = getBestChild(node);
         pos.do_move(node->move);
         depth++;
@@ -280,38 +321,33 @@ void MonteCarloTreeSearcher::iterate() {
         node->status = getStatus(pos.winner());
     }
 
-    // 2. Expansion
-    // std::vector<PlayerMove> playoutsAtLeaf;
+    // 2. Expansion: both visit count & transition probs are implemented
     if (node->status == Status::Ongoing
         && node->visits >= MIN_EXPANSION_VISITS
         && Node::liveNodes < MAX_NODES
         && getZScore(node) >= Z_SCORE_THRESHOLD) {
         expand(node, pos);
 
-        // 3. Simulation
+        // 3. Simulation: all-ends-at-once + implementation #2 (some budget for each, then some budget for best score child)
         for (auto &child : node->children) {
             pos.do_move(child->move);
             child->status = getStatus(pos.winner());
 
             double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
             for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-                // playoutsAtLeaf.clear();
-
                 auto redScore = simulate(child.get(), pos);
                 totalRedScore += redScore;
                 totalRedScoreSquared += redScore * redScore;
-                
-                // backPropagateAMAF(child.get(), redScore, playoutsAtLeaf);
             }
             
-            child->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
-            child->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
+            child->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD); // Update my score
+            child->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD); // Pend the propagation task
 
-            updateAndPendToParent(child.get());
+            updateAndPendToParent(child.get()); // Pend it to parent
             pos.undo_move();
         }
 
-        // Extra budget: N * (MAX_BUDGET_PER_CHILD - SIMULATIONS_PER_CHILD) playouts, allocated by UCB
+        // Extra budget are for the child with best score
         int extraBudget = (int)node->children.size() * (MAX_BUDGET_PER_CHILD - SIMULATIONS_PER_CHILD);
         for (int used = 0; used < extraBudget; used += SIMULATIONS_PER_CHILD) {
             Node *child = getBestChild(node);
@@ -330,6 +366,7 @@ void MonteCarloTreeSearcher::iterate() {
             pos.undo_move();
         }
 
+        // Backpropagate the changes once after simulation
         backPropagate(node);
         simulationCount += MAX_BUDGET_PER_CHILD * node->children.size();
     }
@@ -337,19 +374,14 @@ void MonteCarloTreeSearcher::iterate() {
     {
         double totalRedScore = 0.0, totalRedScoreSquared = 0.0;
         for (int i = 0; i < SIMULATIONS_PER_CHILD; i += 1) {
-            // playoutsAtLeaf.clear();
-
             auto redScore = simulate(node, pos);
             totalRedScore += redScore;
             totalRedScoreSquared += redScore * redScore;
-
-            // backPropagateAMAF(node, redScore, playoutsAtLeaf);
         }
         
         node->updateScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
         node->pendScore(totalRedScore, totalRedScoreSquared, SIMULATIONS_PER_CHILD);
 
-        // if (node->status != Status::Ongoing)
         backPropagate(node);
 
         simulationCount += SIMULATIONS_PER_CHILD;
