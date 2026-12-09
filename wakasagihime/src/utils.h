@@ -10,7 +10,15 @@
 #include "../lib/types.h"
 #include "tree.h"
 
-constexpr double SCORE_FOR_EXTRA_PIECES = 0.15;
+// Piece values, indexed by PieceType: G A E R H C S
+constexpr int PIECE_VALUE[7] = { 7, 5, 4, 5, 3, 4, 1 };
+// Total value of one side's pieces at the start of the game (7 + 2*5 + 2*4 + 2*5 + 2*3 + 2*4 + 5*1)
+constexpr int INITIAL_MATERIAL = 54;
+
+// Red wins in [WIN_BASE, 1], red loses in [0, 1 - WIN_BASE]; the more material the winner keeps, the better
+constexpr double WIN_BASE = 0.8;
+// A draw lies in [0.5 - DRAW_RANGE, 0.5 + DRAW_RANGE] depending on the material balance
+constexpr double DRAW_RANGE = 0.1;
 
 struct PlayerMove {
     Color player;
@@ -27,10 +35,25 @@ constexpr Status getStatus(Color winner) {
     }
 }
 
+// Total value of the pieces of `c`
+inline int getMaterial(const Position &pos, Color c) {
+    int total = 0;
+    for (int t = General; t <= Soldier; t++)
+        total += PIECE_VALUE[t] * pos.count(c, PieceType(t));
+    return total;
+}
+
+// Score from red's point of view, in [0, 1]
 inline double getRedScore(const Position &pos, Color winner) {
-    if (winner == Red) return 0.85 + SCORE_FOR_EXTRA_PIECES * (pos.count(Red) / 16.0);
-    if (winner == Black) return 0.0 + SCORE_FOR_EXTRA_PIECES * (1 - pos.count(Black) / 16.0);
-    return 0.5;
+    if (winner == Red)
+        return WIN_BASE + (1 - WIN_BASE) * getMaterial(pos, Red) / (double)INITIAL_MATERIAL;
+    if (winner == Black)
+        return (1 - WIN_BASE) * (1 - getMaterial(pos, Black) / (double)INITIAL_MATERIAL);
+
+    // Draw: material balance in [-1, 1]
+    int red = getMaterial(pos, Red), black = getMaterial(pos, Black);
+    double balance = (red + black > 0) ? (double)(red - black) / (red + black) : 0.0;
+    return 0.5 + DRAW_RANGE * balance;
 }
 
 // Late-and-might-illegal winner, but it only takes one MoveList generation
